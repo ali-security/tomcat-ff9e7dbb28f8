@@ -17,6 +17,7 @@
 package org.apache.coyote.http2;
 
 import java.io.IOException;
+import java.net.SocketTimeoutException;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
@@ -128,7 +129,7 @@ public class TestHttp2Limits extends Http2TestBase {
         // 500ms per frame write delay to give server a chance to process the
         // stream reset and the connection reset before the request is fully
         // sent.
-        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.CONNECTION_RESET);
+        doTestHeaderLimits(1, 32*1024, 1024, 500, FailureMode.STREAM_RESET_THEN_CONNECTION_RESET);
     }
 
 
@@ -150,6 +151,52 @@ public class TestHttp2Limits extends Http2TestBase {
     public void testHeaderLimits10x512k() throws Exception {
         // Bug 60232
         doTestHeaderLimits(10, 512*1024, FailureMode.CONNECTION_RESET);
+    }
+
+
+    /*
+     * CVE-2023-44487 (HTTP/2 rapid reset). A client that repeatedly opens new
+     * streams and immediately resets them must have the connection closed
+     * rather than being able to trigger the processing of an unlimited number
+     * of requests.
+     */
+    @Test
+    public void testRapidReset() throws Exception {
+        http2Connect();
+
+        int streamId = 3;
+        try {
+            for (int i = 0; i < 20; i++) {
+                // Request with a body that is never sent so the request is
+                // dispatched to the application, then cancel it straight away
+                sendSimplePostRequest(streamId, null, false);
+                sendRst(streamId, Http2Error.CANCEL.getCode());
+                streamId += 2;
+            }
+            // Followed by a normal request
+            sendSimpleGetRequest(streamId);
+        } catch (IOException ioe) {
+            // The server may already have closed the connection
+        }
+
+        try {
+            String trace;
+            do {
+                parser.readFrame(true);
+                trace = output.getTrace();
+                // The connection must have been closed before the normal
+                // request was processed
+                Assert.assertFalse(trace, ("\n" + trace).contains("\n" + streamId + "-HeadersStart"));
+            } while (!trace.contains("0-Goaway-"));
+            Assert.assertTrue(trace,
+                    trace.contains("]-[" + Http2Error.ENHANCE_YOUR_CALM.getCode() + "]-["));
+        } catch (SocketTimeoutException ste) {
+            Assert.fail("The connection was not closed");
+        } catch (IOException ioe) {
+            // On some platform / Connector combinations the TCP connection
+            // close will be processed before the client gets a chance to read
+            // the connection close frame.
+        }
     }
 
 
@@ -248,6 +295,21 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertNull(e);
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+            // Expect a stream reset
+            // On some platform / Connector combinations the TCP connection close
+            // will be processed before the client gets a chance to read the
+            // connection close frame which will trigger an
+            // IOException when we try to read the frame.
+            try {
+                parser.readFrame(true);
+                Assert.assertEquals("3-RST-[11]\n", output.getTrace());
+                output.clearTrace();
+            } catch (IOException ioe) {
+                // Expected on some platforms
+            }
+        }
+            //$FALL-THROUGH$
         case CONNECTION_RESET: {
             // Connection reset. Connection ID will vary so use a pattern
             // On some platform / Connector combinations (e.g. Windows / APR),
@@ -490,6 +552,10 @@ public class TestHttp2Limits extends Http2TestBase {
             Assert.assertEquals("3-RST-[11]\n", output.getTrace());
             break;
         }
+        case STREAM_RESET_THEN_CONNECTION_RESET: {
+            Assert.fail("Not used");
+            break;
+        }
         case CONNECTION_RESET: {
             // NIO2 can sometimes send window updates depending timing
             skipWindowSizeFrames();
@@ -507,6 +573,7 @@ public class TestHttp2Limits extends Http2TestBase {
         NONE,
         STREAM_RESET,
         CONNECTION_RESET,
+        STREAM_RESET_THEN_CONNECTION_RESET,
 
     }
 

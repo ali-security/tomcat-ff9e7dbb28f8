@@ -49,6 +49,12 @@ public class Http2Protocol implements UpgradeProtocol {
     // Maximum amount of streams which can be concurrently executed over
     // a single connection
     static final int DEFAULT_MAX_CONCURRENT_STREAM_EXECUTION = 20;
+    // Default factor used when adjusting overhead count for reset frames
+    static final int DEFAULT_OVERHEAD_RESET_FACTOR = 50;
+    // Not currently configurable. The initial value of the overhead count and
+    // the amount by which it is reduced for each new stream received.
+    static final int DEFAULT_OVERHEAD_COUNT_INITIAL = -100;
+    static final int DEFAULT_OVERHEAD_REDUCTION_FACTOR = -20;
     // This default is defined by the HTTP/2 specification
     static final int DEFAULT_INITIAL_WINDOW_SIZE = (1 << 16) - 1;
 
@@ -72,6 +78,7 @@ public class Http2Protocol implements UpgradeProtocol {
     private int maxHeaderSize = Constants.DEFAULT_MAX_HEADER_SIZE;
     private int maxTrailerCount = Constants.DEFAULT_MAX_TRAILER_COUNT;
     private int maxTrailerSize = Constants.DEFAULT_MAX_TRAILER_SIZE;
+    private int overheadResetFactor = DEFAULT_OVERHEAD_RESET_FACTOR;
     private boolean initiatePingDisabled = false;
     // Compression
     private final CompressionConfig compressionConfig = new CompressionConfig();
@@ -119,6 +126,7 @@ public class Http2Protocol implements UpgradeProtocol {
         result.setMaxHeaderSize(getMaxHeaderSize());
         result.setMaxTrailerCount(getMaxTrailerCount());
         result.setMaxTrailerSize(getMaxTrailerSize());
+        result.setOverheadResetFactor(getOverheadResetFactor());
         result.setInitiatePingDisabled(initiatePingDisabled);
         return result;
     }
@@ -272,6 +280,20 @@ public class Http2Protocol implements UpgradeProtocol {
 
     public int getMaxTrailerSize() {
         return maxTrailerSize;
+    }
+
+
+    public int getOverheadResetFactor() {
+        return overheadResetFactor;
+    }
+
+
+    public void setOverheadResetFactor(int overheadResetFactor) {
+        if (overheadResetFactor < 0) {
+            this.overheadResetFactor = 0;
+        } else {
+            this.overheadResetFactor = overheadResetFactor;
+        }
     }
 
 

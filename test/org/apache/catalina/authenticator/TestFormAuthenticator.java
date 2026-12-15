@@ -30,7 +30,9 @@ import org.junit.Assert;
 import org.junit.Test;
 
 import org.apache.catalina.Context;
+import org.apache.catalina.Session;
 import org.apache.catalina.Valve;
+import org.apache.catalina.session.StandardSession;
 import org.apache.catalina.startup.SimpleHttpClient;
 import org.apache.catalina.startup.TesterMapRealm;
 import org.apache.catalina.startup.TesterServlet;
@@ -291,6 +293,78 @@ public class TestFormAuthenticator extends TomcatBaseTest {
 
         Assert.assertTrue(!originalSessionId.equals(newSessionId));
         client.reset();
+    }
+
+
+    /*
+     * CVE-2023-41080: A request URI that starts with "//" must not result in a
+     * protocol relative redirect (i.e. a redirect to a different host) once
+     * the user has successfully authenticated.
+     */
+    @Test
+    public void testNoProtocolRelativeRedirect() throws Exception {
+
+        FormAuthClientSelectedMethods client =
+                new FormAuthClientSelectedMethods(true, true, true, true);
+
+        // First request for protected resource, using a request URI that
+        // starts with "//", gets the login page
+        client.doResourceRequest("PUT", true, "//test?" +
+                SelectedMethodsServlet.PARAM + "=" +
+                SelectedMethodsServlet.VALUE, null);
+        Assert.assertTrue(client.getResponseLine(), client.isResponse200());
+        Assert.assertTrue(client.isResponseBodyOK());
+        client.reset();
+
+        // Second request replies to the login challenge
+        client.doResourceRequest("POST", true, "/test/j_security_check",
+                FormAuthClientBase.LOGIN_REPLY);
+        Assert.assertTrue("login failed " + client.getResponseLine(),
+                client.isResponse303());
+        String redirectUri = client.getRedirectUri();
+        client.reset();
+
+        // The redirect must stay on this host
+        Assert.assertNotNull(redirectUri);
+        Assert.assertFalse(redirectUri, redirectUri.startsWith("//"));
+        Assert.assertTrue(redirectUri, redirectUri.startsWith("/test?") ||
+                redirectUri.startsWith("http://localhost:" + getPort() + "/test?"));
+
+        // Third request - the login was successful so
+        // follow the redirect to the protected resource
+        client.doResourceRequest("GET", true, redirectUri, null);
+        Assert.assertTrue(client.getResponseLine(), client.isResponse200());
+        Assert.assertTrue(client.isResponseBodyOK());
+        client.reset();
+    }
+
+
+    @Test
+    public void testSavedRequestURLNotProtocolRelative() {
+        FormAuthenticator authenticator = new FormAuthenticator();
+
+        Assert.assertEquals("/evil.example/path",
+                doTestSavedRequestURL(authenticator, "//evil.example/path", null));
+        Assert.assertEquals("/evil.example/path?a=b",
+                doTestSavedRequestURL(authenticator, "///evil.example/path", "a=b"));
+        Assert.assertEquals("/",
+                doTestSavedRequestURL(authenticator, "//", null));
+        // Normal URIs are unchanged
+        Assert.assertEquals("/context/path?a=b",
+                doTestSavedRequestURL(authenticator, "/context/path", "a=b"));
+        Assert.assertEquals("/context//path",
+                doTestSavedRequestURL(authenticator, "/context//path", null));
+    }
+
+
+    private static String doTestSavedRequestURL(FormAuthenticator authenticator,
+            String requestURI, String queryString) {
+        SavedRequest saved = new SavedRequest();
+        saved.setRequestURI(requestURI);
+        saved.setQueryString(queryString);
+        Session session = new StandardSession(null);
+        session.setNote(Constants.FORM_REQUEST_NOTE, saved);
+        return authenticator.savedRequestURL(session);
     }
 
 
