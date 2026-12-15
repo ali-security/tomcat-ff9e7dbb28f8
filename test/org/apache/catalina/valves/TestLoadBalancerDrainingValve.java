@@ -195,6 +195,27 @@ public class TestLoadBalancerDrainingValve {
     }
 
     @Test
+    public void testDisabledInvalidSessionProtocolRelativeUriBackslash01() throws Exception {
+        // Browsers treat \ as / so the redirect must not be to /\evil.com/x
+        runValve("DIS", false, false, false, null, "/\\evil.com/x", "/evil.com/x");
+    }
+
+    @Test
+    public void testDisabledInvalidSessionProtocolRelativeUriBackslash02() throws Exception {
+        runValve("DIS", false, false, false, null, "\\/evil.com/x", "/evil.com/x");
+    }
+
+    @Test
+    public void testDisabledInvalidSessionProtocolRelativeUriBackslash03() throws Exception {
+        runValve("DIS", false, false, false, "foo=bar", "//\\\\evil.com/x", "/evil.com/x?foo=bar");
+    }
+
+    @Test
+    public void testDisabledInvalidSessionProtocolRelativeUriBackslash04() throws Exception {
+        runValve("DIS", false, false, false, null, "\\\\evil.com/x", "/evil.com/x");
+    }
+
+    @Test
     public void testDisabledInvalidSessionOnlySessionIdRemoved() throws Exception {
         runValve("DIS", false, false, false, null, "/test;JSESSIONID=cafebabe/path", "/test/path");
     }

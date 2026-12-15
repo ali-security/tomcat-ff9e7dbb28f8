@@ -83,7 +83,9 @@ public class DigestAuthenticator extends Authenticator {
         }
 
         challenge.append("algorithm=" + algorithm + ",");
-        challenge.append("opaque=\"" + opaque + "\",");
+        if (opaque != null) {
+            challenge.append("opaque=\"" + opaque + "\",");
+        }
 
         if (!messageQop.isEmpty()) {
             challenge.append("qop=\"" + messageQop + "\"");

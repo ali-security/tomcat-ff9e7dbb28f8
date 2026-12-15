@@ -25,6 +25,7 @@ import javax.servlet.http.HttpServletResponse;
 import org.apache.catalina.connector.Request;
 import org.apache.catalina.connector.Response;
 import org.apache.catalina.util.SessionConfig;
+import org.apache.tomcat.util.http.RequestUtil;
 
 /**
  * <p>A Valve to detect situations where a load-balanced node receiving a
@@ -245,7 +246,7 @@ public class LoadBalancerDrainingValve
             String sessionURIParamName = SessionConfig.getSessionUriParamName(request.getContext());
             if(uri.contains(";" + sessionURIParamName + "="))
                 uri = uri.replaceFirst(";" + sessionURIParamName + "=[^;/]*", "");
-            uri = collapseLeadingSlashes(uri);
+            uri = RequestUtil.collapseLeadingSlashes(uri);
 
             String queryString = request.getQueryString();
 
@@ -259,28 +260,5 @@ public class LoadBalancerDrainingValve
         }
         else
             getNext().invoke(request, response);
-    }
-
-    private static String collapseLeadingSlashes(String s) {
-        final int len = s.length();
-        int i = 0;
-
-        // Find the last consecutive / character
-        while (i < len && s.charAt(i) == '/') {
-            i++;
-        }
-
-        // No leading slashes
-        if (i == 0) {
-            return s;
-        }
-
-        // Nothing but slashes
-        if (i == len) {
-            return "/";
-        }
-
-        // Multiple; remove all but one
-        return s.substring(i - 1);
     }
 }

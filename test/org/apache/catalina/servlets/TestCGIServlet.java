@@ -18,10 +18,12 @@ package org.apache.catalina.servlets;
 
 import java.io.File;
 import java.io.IOException;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Paths;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 import org.junit.Assert;
 import org.junit.Assume;
@@ -35,6 +37,7 @@ import org.apache.catalina.startup.ExpandWar;
 import org.apache.catalina.startup.Tomcat;
 import org.apache.catalina.startup.TomcatBaseTest;
 import org.apache.tomcat.util.buf.ByteChunk;
+import org.apache.tomcat.util.compat.JrePlatform;
 import org.apache.tomcat.util.descriptor.web.LoginConfig;
 import org.apache.tomcat.util.descriptor.web.SecurityCollection;
 import org.apache.tomcat.util.descriptor.web.SecurityConstraint;
@@ -76,7 +79,11 @@ public class TestCGIServlet extends TomcatBaseTest {
             "echo \"\"" + "\n" +
             "echo \"" + CGI_MARKER + "\"" + "\n" +
             "echo \"SCRIPT_NAME=[$SCRIPT_NAME]\"" + "\n" +
-            "echo \"PATH_INFO=[$PATH_INFO]\"" + "\n";
+            "echo \"PATH_INFO=[$PATH_INFO]\"" + "\n" +
+            "echo \"ARGS=[$*]\"" + "\n";
+
+    /* The default decoded command line argument pattern used on Windows. */
+    private static final String WINDOWS_DECODED_PATTERN = "[a-zA-Z0-9\\Q-_.\\/:\\E]+";
 
     private File tempDocBase;
     private File cgiDir;
@@ -286,14 +293,176 @@ public class TestCGIServlet extends TomcatBaseTest {
     }
 
 
-    private Context startCgiServlet() throws Exception {
-        Context ctxt = createCgiContext();
+    /*
+     * CVE-2019-0232. Command line arguments are enabled by default other than
+     * on Windows where Java passes them to the OS in a way that can lead to
+     * remote code execution.
+     */
+    @Test
+    public void testCmdLineArgumentsDefault() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet();
+
+        String body = getScript("?foo+bar", 200);
+        if (JrePlatform.IS_WINDOWS) {
+            Assert.assertTrue(body, body.contains("ARGS=[]"));
+        } else {
+            Assert.assertTrue(body, body.contains("ARGS=[foo bar]"));
+        }
+    }
+
+
+    @Test
+    public void testCmdLineArgumentsDisabled() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet("enableCmdLineArguments", "false");
+
+        String body = getScript("?foo+bar", 200);
+        Assert.assertTrue(body, body.contains("ARGS=[]"));
+    }
+
+
+    /*
+     * CVE-2019-0232. The platform defaults: command line arguments are
+     * disabled on Windows and, if they are enabled, the decoded arguments are
+     * limited to known safe values.
+     */
+    @Test
+    public void testCmdLineArgumentsPlatformDefaults() throws Exception {
+        CGIServlet servlet = new CGIServlet();
+
+        Field enabledField = CGIServlet.class.getDeclaredField("enableCmdLineArguments");
+        enabledField.setAccessible(true);
+        Assert.assertEquals(Boolean.valueOf(!JrePlatform.IS_WINDOWS), enabledField.get(servlet));
+
+        Field decodedField = CGIServlet.class.getDeclaredField("cmdLineArgumentsDecodedPattern");
+        decodedField.setAccessible(true);
+        Pattern decoded = (Pattern) decodedField.get(servlet);
+        if (JrePlatform.IS_WINDOWS) {
+            Assert.assertNotNull(decoded);
+            Assert.assertEquals(WINDOWS_DECODED_PATTERN, decoded.pattern());
+            Assert.assertTrue(decoded.matcher("C:\\foo\\bar-baz_1.txt").matches());
+            Assert.assertFalse(decoded.matcher("foo&calc.exe").matches());
+            Assert.assertFalse(decoded.matcher("\"&calc.exe").matches());
+        } else {
+            Assert.assertNull(decoded);
+        }
+    }
+
+
+    /*
+     * CVE-2019-0232. An argument that, once decoded, contains characters that
+     * Windows would interpret as a command separator or as a quote must be
+     * rejected rather than being passed to the CGI process. The Windows
+     * default pattern is configured explicitly so this is tested on every
+     * platform.
+     */
+    @Test
+    public void testCmdLineArgumentDecodedInvalidAmpersand() throws Exception {
+        doTestCmdLineArgumentDecodedInvalid("?foo%26calc.exe");
+    }
+
+
+    @Test
+    public void testCmdLineArgumentDecodedInvalidQuote() throws Exception {
+        doTestCmdLineArgumentDecodedInvalid("?%22foo%22+%26calc.exe");
+    }
+
+
+    @Test
+    public void testCmdLineArgumentDecodedInvalidSecondArgument() throws Exception {
+        doTestCmdLineArgumentDecodedInvalid("?foo+bar%7Ccalc.exe");
+    }
+
+
+    private void doTestCmdLineArgumentDecodedInvalid(String queryString) throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet("enableCmdLineArguments", "true",
+                "cmdLineArgumentsDecoded", WINDOWS_DECODED_PATTERN);
+
+        String body = getScript(queryString, 404);
+        Assert.assertFalse(body, body.contains(CGI_MARKER));
+    }
+
+
+    @Test
+    public void testCmdLineArgumentDecodedValid() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet("enableCmdLineArguments", "true",
+                "cmdLineArgumentsDecoded", WINDOWS_DECODED_PATTERN);
+
+        String body = getScript("?foo.txt+bar%2Fbaz", 200);
+        Assert.assertTrue(body, body.contains("ARGS=[foo.txt bar/baz]"));
+    }
+
+
+    @Test
+    public void testCmdLineArgumentDecodedAllowAny() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet("enableCmdLineArguments", "true",
+                "cmdLineArgumentsDecoded", ".*");
+
+        String body = getScript("?foo%26bar", 200);
+        Assert.assertTrue(body, body.contains("ARGS=[foo&bar]"));
+    }
+
+
+    /*
+     * The encoded form of each argument is limited to the values permitted by
+     * RFC 3875 by default.
+     */
+    @Test
+    public void testCmdLineArgumentEncodedInvalid() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        // Allow the raw character through the HTTP parser so it reaches the
+        // CGI servlet
+        getTomcatInstance().getConnector().setAttribute("relaxedQueryChars", "\"");
+        startCgiServlet("enableCmdLineArguments", "true");
+
+        String body = getScript("?foo\"bar", 404);
+        Assert.assertFalse(body, body.contains(CGI_MARKER));
+    }
+
+
+    @Test
+    public void testCmdLineArgumentEncodedCustomPattern() throws Exception {
+        createScript(cgiDir, SCRIPT_FILE);
+
+        startCgiServlet("enableCmdLineArguments", "true",
+                "cmdLineArgumentsEncoded", "[a-z]+");
+
+        String body = getScript("?foo%41", 404);
+        Assert.assertFalse(body, body.contains(CGI_MARKER));
+    }
+
+
+    private String getScript(String queryString, int expectedStatus) throws Exception {
+        ByteChunk responseBody = new ByteChunk();
+        int rc = getUrl("http://localhost:" + getPort() + "/cgi-bin/" + SCRIPT_FILE + queryString,
+                responseBody, null);
+        String body = toString(responseBody);
+        Assert.assertEquals(body, expectedStatus, rc);
+        if (expectedStatus == 200) {
+            Assert.assertTrue(body, body.contains(CGI_MARKER));
+        }
+        return body;
+    }
+
+
+    private Context startCgiServlet(String... initParameters) throws Exception {
+        Context ctxt = createCgiContext(initParameters);
         startContext(ctxt);
         return ctxt;
     }
 
 
-    private Context createCgiContext() {
+    private Context createCgiContext(String... initParameters) {
         Tomcat tomcat = getTomcatInstance();
         Context ctxt = tomcat.addContext("", tempDocBase.getAbsolutePath());
         // The CGI servlet is a restricted servlet
@@ -302,6 +471,9 @@ public class TestCGIServlet extends TomcatBaseTest {
         Wrapper w = Tomcat.addServlet(ctxt, "cgi", CGIServlet.class.getName());
         w.addInitParameter("cgiPathPrefix", CGI_PATH_PREFIX);
         w.addInitParameter("executable", "/bin/sh");
+        for (int i = 0; i < initParameters.length; i += 2) {
+            w.addInitParameter(initParameters[i], initParameters[i + 1]);
+        }
         w.setLoadOnStartup(1);
         ctxt.addServletMappingDecoded("/cgi-bin/*", "cgi");
 
