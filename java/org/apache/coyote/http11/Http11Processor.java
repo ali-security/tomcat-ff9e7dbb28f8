@@ -971,6 +971,15 @@ public class Http11Processor extends AbstractProcessor {
             http09 = true;
             http11 = false;
             keepAlive = false;
+            if (!request.method().equals("GET")) {
+                // Send 400, GET is the only allowed method for HTTP/0.9
+                // No error page body is generated for a request rejected at
+                // this stage so an HTTP/0.9 (body only) response would be
+                // empty. Send the status line so the rejection is visible.
+                http09 = false;
+                response.setStatus(400);
+                setErrorState(ErrorState.CLOSE_CLEAN, null);
+            }
         } else {
             // Unsupported protocol
             http11 = false;
@@ -1201,6 +1210,16 @@ public class Http11Processor extends AbstractProcessor {
 
         // Validate host name and extract port if present
         parseHost(hostValueMB);
+
+        // Match host name with SNI if required
+        if (!endpoint.checkSni(socketWrapper.getSniHostName(), request.serverName().toString())) {
+            // 400 - Bad request
+            response.setStatus(400);
+            setErrorState(ErrorState.CLOSE_CLEAN, null);
+            if (log.isDebugEnabled()) {
+                log.debug(sm.getString("http11processor.request.sni"));
+            }
+        }
 
         if (!contentDelimitation) {
             // If there's no content length

@@ -351,6 +351,11 @@ public class Stream extends AbstractStream implements HeaderEmitter {
                 } else {
                     coyoteRequest.serverName().setString(value);
                 }
+                // Match host name with SNI if required
+                if (!handler.checkSni(coyoteRequest.serverName().getString())) {
+                    throw new HpackException(sm.getString("stream.host.sni", getConnectionId(),
+                            getIdentifier(), value, handler.getSniHostName()));
+                }
             } else {
                 throw new HpackException(sm.getString("stream.header.duplicate",
                         getConnectionId(), getIdentifier(), ":authority" ));
@@ -411,6 +416,13 @@ public class Stream extends AbstractStream implements HeaderEmitter {
                 coyoteRequest.requestURI().isNull()) {
             throw new ConnectionException(sm.getString("stream.header.required",
                     getConnectionId(), getIdentifier()), Http2Error.PROTOCOL_ERROR);
+        }
+        // Match host name with SNI if required. A request that does not
+        // provide an authority is processed by the default host so it must
+        // use the default SSLHostConfig.
+        if (coyoteRequest.serverName().isNull() && !handler.checkSni(null)) {
+            throw new ConnectionException(sm.getString("stream.host.sni", getConnectionId(),
+                    getIdentifier(), null, handler.getSniHostName()), Http2Error.PROTOCOL_ERROR);
         }
         // Cookie headers need to be concatenated into a single header
         // See RFC 7540 8.1.2.5

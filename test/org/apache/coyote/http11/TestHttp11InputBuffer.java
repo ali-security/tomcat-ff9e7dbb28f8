@@ -822,6 +822,115 @@ public class TestHttp11InputBuffer extends TomcatBaseTest {
     }
 
 
+    /*
+     * Note: In this version the headers of an HTTP/0.9 request are parsed in
+     *       the same way as for HTTP/1.x so the request has to be terminated
+     *       with an empty line.
+     */
+    @Test
+    public void testInvalidHttp09Method() {
+
+        String[] request = new String[1];
+        request[0] = "POST /test" + SimpleHttpClient.CRLF + SimpleHttpClient.CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        // The rejected request is answered with a status line as no error
+        // page body is generated for requests rejected at this stage
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertTrue(client.isResponseBodyOK());
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodHead() {
+
+        String[] request = new String[1];
+        request[0] = "HEAD /test" + SimpleHttpClient.CRLF + SimpleHttpClient.CRLF;
+
+        InvalidClient client = new InvalidClient(request);
+
+        client.doRequest();
+        // The rejected request is answered with a status line as no error
+        // page body is generated for requests rejected at this stage
+        Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+        Assert.assertTrue(client.isResponseBodyOK());
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodNotServiced() throws Exception {
+        doTestHttp09Method("POST", false);
+    }
+
+
+    @Test
+    public void testInvalidHttp09MethodHeadNotServiced() throws Exception {
+        doTestHttp09Method("HEAD", false);
+    }
+
+
+    @Test
+    public void testValidHttp09MethodGet() throws Exception {
+        doTestHttp09Method("GET", true);
+    }
+
+
+    private void doTestHttp09Method(String method, boolean expectServiced) throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        Context root = tomcat.addContext("", TEMP_DIR);
+        AnyMethodServlet servlet = new AnyMethodServlet();
+        Tomcat.addServlet(root, "any", servlet);
+        root.addServletMappingDecoded("/any", "any");
+
+        tomcat.start();
+
+        SimpleHttpClient client = new SimpleHttpClient() {
+            @Override
+            public boolean isResponseBodyOK() {
+                return getResponseBody() != null;
+            }
+        };
+        client.setPort(getPort());
+        client.setRequest(new String[] {
+                method + " /any" + SimpleHttpClient.CRLF + SimpleHttpClient.CRLF });
+
+        client.connect(10000, 10000);
+        client.processRequest();
+        client.disconnect();
+
+        if (expectServiced) {
+            // HTTP/0.9 response is the body only
+            Assert.assertEquals("OK", client.getResponseLine());
+            Assert.assertTrue(servlet.invoked);
+        } else {
+            // The application must not see a non-GET HTTP/0.9 request
+            Assert.assertTrue(client.getResponseLine(), client.getResponseLine().contains("400"));
+            Assert.assertFalse(client.getResponseBody(), client.getResponseBody().contains("OK"));
+            Assert.assertFalse(servlet.invoked);
+        }
+    }
+
+
+    private static class AnyMethodServlet extends HttpServlet {
+
+        private static final long serialVersionUID = 1L;
+
+        private volatile boolean invoked = false;
+
+        @Override
+        protected void service(HttpServletRequest req, HttpServletResponse resp)
+                throws ServletException, IOException {
+            invoked = true;
+            resp.setContentType("text/plain");
+            PrintWriter out = resp.getWriter();
+            out.print("OK");
+        }
+    }
+
+
     /**
      * Invalid request test client.
      */
