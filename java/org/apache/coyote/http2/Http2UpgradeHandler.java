@@ -1197,7 +1197,11 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
 
     public void setMaxConcurrentStreams(long maxConcurrentStreams) {
-        localSettings.set(Setting.MAX_CONCURRENT_STREAMS, maxConcurrentStreams);
+        /*
+         * Force set these initial limits. A well-behaved client should ACK the settings and adhere to them before it
+         * reaches the limits anyway.
+         */
+        localSettings.set(Setting.MAX_CONCURRENT_STREAMS, maxConcurrentStreams, true);
     }
 
 
@@ -1207,7 +1211,11 @@ public class Http2UpgradeHandler extends AbstractStream implements InternalHttpU
 
 
     public void setInitialWindowSize(int initialWindowSize) {
-        localSettings.set(Setting.INITIAL_WINDOW_SIZE, initialWindowSize);
+        /*
+         * Force set these initial limits. A well-behaved client should ACK the settings and adhere to them before it
+         * reaches the limits anyway.
+         */
+        localSettings.set(Setting.INITIAL_WINDOW_SIZE, initialWindowSize, true);
     }
 
 
