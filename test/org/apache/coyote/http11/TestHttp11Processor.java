@@ -322,6 +322,98 @@ public class TestHttp11Processor extends TomcatBaseTest {
     }
 
 
+    /*
+     * Every Transfer-Encoding header must be processed, not just the first.
+     * Ignoring the second header would mean the request body is read using the
+     * Content-Length header whereas a proxy in front of Tomcat may use the
+     * chunked encoding (request smuggling).
+     */
+    @Test
+    public void testWithTEMultipleHeaders() throws Exception {
+        Tomcat tomcat = getTomcatInstance();
+
+        // No file system docBase required
+        Context ctx = tomcat.addContext("", null);
+
+        Tomcat.addServlet(ctx, "echo", new EchoBodyServlet());
+        ctx.addServletMappingDecoded("/echo", "echo");
+
+        tomcat.start();
+
+        String request =
+            "POST /echo HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            "Content-Length: 3" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: identity" + SimpleHttpClient.CRLF +
+            "Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "9" + SimpleHttpClient.CRLF +
+            "test=data" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF;
+
+        Client client = new Client(getPort());
+        client.setRequest(new String[] {request});
+
+        client.connect();
+        client.processRequest();
+        Assert.assertTrue(client.getResponseLine(), client.isResponse200());
+        // The request body must have been read using the chunked encoding
+        // from the second Transfer-Encoding header rather than the
+        // Content-Length header
+        Assert.assertTrue(client.getResponseBody(), client.getResponseBody().contains("test=data"));
+    }
+
+
+    /*
+     * A Transfer-Encoding header that is not a valid list of tokens must be
+     * rejected, even if it follows a valid Transfer-Encoding header.
+     */
+    @Test
+    public void testWithTEInvalidInSecondHeader() throws Exception {
+        doTestWithTEInvalid("Transfer-encoding: chunked" + SimpleHttpClient.CRLF +
+                "Transfer-encoding: {{{" + SimpleHttpClient.CRLF);
+    }
+
+
+    @Test
+    public void testWithTEInvalidToken() throws Exception {
+        doTestWithTEInvalid("Transfer-encoding: chunked, {{{" + SimpleHttpClient.CRLF);
+    }
+
+
+    @Test
+    public void testWithTEInvalidSeparator() throws Exception {
+        doTestWithTEInvalid("Transfer-encoding: chunked x" + SimpleHttpClient.CRLF);
+    }
+
+
+    private void doTestWithTEInvalid(String transferEncodingHeaders) throws Exception {
+        getTomcatInstanceTestWebapp(false, true);
+
+        String request =
+            "POST /test/echo-params.jsp HTTP/1.1" + SimpleHttpClient.CRLF +
+            "Host: any" + SimpleHttpClient.CRLF +
+            transferEncodingHeaders +
+            "Content-Type: application/x-www-form-urlencoded" +
+                    SimpleHttpClient.CRLF +
+            "Connection: close" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF +
+            "9" + SimpleHttpClient.CRLF +
+            "test=data" + SimpleHttpClient.CRLF +
+            "0" + SimpleHttpClient.CRLF +
+            SimpleHttpClient.CRLF;
+
+        Client client = new Client(getPort());
+        client.setRequest(new String[] {request});
+
+        client.connect();
+        client.processRequest();
+        Assert.assertTrue(client.getResponseLine(), client.isResponse400());
+    }
+
+
     @Test
     public void testPipelining() throws Exception {
         Tomcat tomcat = getTomcatInstance();

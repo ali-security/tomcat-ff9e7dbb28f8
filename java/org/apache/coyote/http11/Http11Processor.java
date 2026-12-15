@@ -19,7 +19,9 @@ package org.apache.coyote.http11;
 import java.io.IOException;
 import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
+import java.util.ArrayList;
 import java.util.Enumeration;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -53,6 +55,7 @@ import org.apache.tomcat.util.buf.MessageBytes;
 import org.apache.tomcat.util.http.FastHttpDateFormat;
 import org.apache.tomcat.util.http.MimeHeaders;
 import org.apache.tomcat.util.http.parser.HttpParser;
+import org.apache.tomcat.util.http.parser.TokenList;
 import org.apache.tomcat.util.log.UserDataHelper;
 import org.apache.tomcat.util.net.AbstractEndpoint;
 import org.apache.tomcat.util.net.AbstractEndpoint.Handler.SocketState;
@@ -223,7 +226,7 @@ public class Http11Processor extends AbstractProcessor {
 
 
     public Http11Processor(int maxHttpHeaderSize, boolean allowHostHeaderMismatch,
-            boolean rejectIllegalHeaderName, AbstractEndpoint<?> endpoint, int maxTrailerSize,
+            boolean rejectIllegalHeader, AbstractEndpoint<?> endpoint, int maxTrailerSize,
             Set<String> allowedTrailerHeaders, int maxExtensionSize, int maxSwallowSize,
             Map<String,UpgradeProtocol> httpUpgradeProtocols, boolean sendReasonPhrase,
             String relaxedPathChars, String relaxedQueryChars) {
@@ -232,7 +235,7 @@ public class Http11Processor extends AbstractProcessor {
 
         httpParser = new HttpParser(relaxedPathChars, relaxedQueryChars);
 
-        inputBuffer = new Http11InputBuffer(request, maxHttpHeaderSize, rejectIllegalHeaderName, httpParser);
+        inputBuffer = new Http11InputBuffer(request, maxHttpHeaderSize, rejectIllegalHeader, httpParser);
         request.setInputBuffer(inputBuffer);
 
         outputBuffer = new Http11OutputBuffer(response, maxHttpHeaderSize, sendReasonPhrase);
@@ -689,6 +692,11 @@ public class Http11Processor extends AbstractProcessor {
                     }
                 }
 
+                // Process the Protocol component of the request line
+                // Need to know if this is an HTTP 0.9 request before trying to
+                // parse headers.
+                prepareRequestProtocol();
+
                 if (endpoint.isPaused()) {
                     // 503 - Service unavailable
                     response.setStatus(503);
@@ -697,7 +705,8 @@ public class Http11Processor extends AbstractProcessor {
                     keptAlive = true;
                     // Set this every time in case limit has been changed via JMX
                     request.getMimeHeaders().setLimit(endpoint.getMaxHeaderCount());
-                    if (!inputBuffer.parseHeaders()) {
+                    // Don't parse headers for HTTP/0.9
+                    if (!http09 && !inputBuffer.parseHeaders()) {
                         // We've read part of the request, don't recycle it
                         // instead associate it with the socket
                         openSocket = true;
@@ -946,23 +955,15 @@ public class Http11Processor extends AbstractProcessor {
     }
 
 
-    /**
-     * After reading the request headers, we have to setup the request filters.
-     */
-    private void prepareRequest() {
+    private void prepareRequestProtocol() {
 
-        http11 = true;
-        http09 = false;
-        contentDelimitation = false;
-
-        if (endpoint.isSSLEnabled()) {
-            request.scheme().setString("https");
-        }
         MessageBytes protocolMB = request.protocol();
         if (protocolMB.equals(Constants.HTTP_11)) {
+            http09 = false;
             http11 = true;
             protocolMB.setString(Constants.HTTP_11);
         } else if (protocolMB.equals(Constants.HTTP_10)) {
+            http09 = false;
             http11 = false;
             keepAlive = false;
             protocolMB.setString(Constants.HTTP_10);
@@ -971,17 +972,9 @@ public class Http11Processor extends AbstractProcessor {
             http09 = true;
             http11 = false;
             keepAlive = false;
-            if (!request.method().equals("GET")) {
-                // Send 400, GET is the only allowed method for HTTP/0.9
-                // No error page body is generated for a request rejected at
-                // this stage so an HTTP/0.9 (body only) response would be
-                // empty. Send the status line so the rejection is visible.
-                http09 = false;
-                response.setStatus(400);
-                setErrorState(ErrorState.CLOSE_CLEAN, null);
-            }
         } else {
             // Unsupported protocol
+            http09 = false;
             http11 = false;
             // Send 505; Unsupported HTTP version
             response.setStatus(505);
@@ -990,6 +983,29 @@ public class Http11Processor extends AbstractProcessor {
                 log.debug(sm.getString("http11processor.request.prepare")+
                           " Unsupported HTTP version \""+protocolMB+"\"");
             }
+        }
+    }
+
+
+    /**
+     * After reading the request headers, we have to setup the request filters.
+     */
+    private void prepareRequest() throws IOException {
+
+        contentDelimitation = false;
+
+        if (endpoint.isSSLEnabled()) {
+            request.scheme().setString("https");
+        }
+
+        if (http09 && !request.method().equals("GET")) {
+            // Send 400, GET is the only allowed method for HTTP/0.9
+            // No error page body is generated for a request rejected at
+            // this stage so an HTTP/0.9 (body only) response would be
+            // empty. Send the status line so the rejection is visible.
+            http09 = false;
+            response.setStatus(400);
+            setErrorState(ErrorState.CLOSE_CLEAN, null);
         }
 
         MimeHeaders headers = request.getMimeHeaders();
@@ -1175,19 +1191,20 @@ public class Http11Processor extends AbstractProcessor {
         if (http11) {
             MessageBytes transferEncodingValueMB = headers.getValue("transfer-encoding");
             if (transferEncodingValueMB != null) {
-                String transferEncodingValue = transferEncodingValueMB.toString();
-                // Parse the comma separated list. "identity" codings are ignored
-                int startPos = 0;
-                int commaPos = transferEncodingValue.indexOf(',');
-                String encodingName = null;
-                while (commaPos != -1) {
-                    encodingName = transferEncodingValue.substring(startPos, commaPos);
-                    addInputFilter(inputFilters, encodingName);
-                    startPos = commaPos + 1;
-                    commaPos = transferEncodingValue.indexOf(',', startPos);
+                List<String> encodingNames = new ArrayList<>();
+                if (TokenList.parseTokenList(headers.values("transfer-encoding"), encodingNames)) {
+                    for (String encodingName : encodingNames) {
+                        // "identity" codings are ignored
+                        addInputFilter(inputFilters, encodingName);
+                    }
+                } else {
+                    // Invalid transfer encoding
+                    response.setStatus(400);
+                    setErrorState(ErrorState.CLOSE_CLEAN, null);
+                    if (log.isDebugEnabled()) {
+                        log.debug(sm.getString("http11processor.request.invalidTransferEncoding"));
+                    }
                 }
-                encodingName = transferEncodingValue.substring(startPos);
-                addInputFilter(inputFilters, encodingName);
             }
         }
 
